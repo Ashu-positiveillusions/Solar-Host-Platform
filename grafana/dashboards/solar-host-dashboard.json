@@ -1,0 +1,87 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "API Latency P95",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_ms_bucket[5m])) by (le))"
+        }
+      ],
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Request Throughput",
+      "targets": [
+        {
+          "expr": "sum(rate(http_requests_total[1m]))"
+        }
+      ],
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 }
+    },
+    {
+      "type": "stat",
+      "title": "Cache Hit Ratio",
+      "targets": [
+        {
+          "expr": "sum(cache_hits_total) / (sum(cache_hits_total) + sum(cache_misses_total))"
+        }
+      ],
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 8 }
+    },
+    {
+      "type": "stat",
+      "title": "Queue Failures",
+      "targets": [
+        {
+          "expr": "sum(queue_jobs_failed_total)"
+        }
+      ],
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 8 }
+    },
+    {
+      "type": "stat",
+      "title": "Active Sockets",
+      "targets": [
+        {
+          "expr": "socket_active_connections"
+        }
+      ],
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Queue Processed Jobs/sec",
+      "targets": [
+        {
+          "expr": "sum(rate(queue_jobs_processed_total[1m]))"
+        }
+      ],
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 }
+    },
+    {
+      "type": "timeseries",
+      "title": "Socket Connections Over Time",
+      "targets": [
+        {
+          "expr": "sum(rate(socket_connections_total[1m]))",
+          "legendFormat": "connects/sec"
+        },
+        {
+          "expr": "sum(rate(socket_disconnects_total[1m]))",
+          "legendFormat": "disconnects/sec"
+        }
+      ],
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 }
+    }
+  ],
+  "schemaVersion": 39,
+  "style": "dark",
+  "title": "Solar Host Platform",
+  "version": 1
+}

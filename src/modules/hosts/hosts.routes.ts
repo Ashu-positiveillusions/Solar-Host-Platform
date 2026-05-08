@@ -1,0 +1,45 @@
+import { Router } from "express";
+import { authMiddleware } from "../../middleware/auth";
+import { apiRateLimiter } from "../../middleware/rateLimiter";
+import { validate } from "../../middleware/validate";
+import { hostsController } from "./hosts.controller";
+import { nearbyHostsSchema } from "./hosts.validation";
+
+const hostsRouter = Router();
+
+/**
+ * @openapi
+ * /api/hosts/nearby:
+ *   get:
+ *     tags: [Hosts]
+ *     summary: Find nearby solar hosts
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: header
+ *         name: x-tenant-id
+ *         required: true
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: lat
+ *         required: true
+ *         schema:
+ *           type: number
+ *       - in: query
+ *         name: lng
+ *         required: true
+ *         schema:
+ *           type: number
+ *       - in: query
+ *         name: radius
+ *         required: true
+ *         schema:
+ *           type: number
+ *     responses:
+ *       200:
+ *         description: Nearby hosts list
+ */
+hostsRouter.get("/nearby", apiRateLimiter, authMiddleware, validate({ query: nearbyHostsSchema }), hostsController.nearby);
+
+export { hostsRouter };
