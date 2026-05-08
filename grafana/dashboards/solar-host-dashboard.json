@@ -36,10 +36,10 @@
     },
     {
       "type": "stat",
-      "title": "Queue Failures",
+      "title": "Queue Terminal Failures (DLQ)",
       "targets": [
         {
-          "expr": "sum(queue_jobs_failed_total)"
+          "expr": "sum(queue_job_terminal_failures_total)"
         }
       ],
       "gridPos": { "h": 8, "w": 8, "x": 8, "y": 8 }
@@ -66,6 +66,16 @@
     },
     {
       "type": "timeseries",
+      "title": "Queue Attempt Failures/sec",
+      "targets": [
+        {
+          "expr": "sum(rate(queue_job_attempt_failures_total[1m]))"
+        }
+      ],
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 }
+    },
+    {
+      "type": "timeseries",
       "title": "Socket Connections Over Time",
       "targets": [
         {
@@ -77,7 +87,7 @@
           "legendFormat": "disconnects/sec"
         }
       ],
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 }
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 24 }
     }
   ],
   "schemaVersion": 39,

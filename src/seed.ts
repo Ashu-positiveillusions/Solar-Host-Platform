@@ -1,6 +1,8 @@
 import { connectMongo, disconnectMongo } from "./db/mongo";
 import { logger } from "./logger";
 import { HostModel } from "./modules/hosts/host.model";
+import { hostsService } from "./modules/hosts/hosts.service";
+import { redis } from "./redis/client";
 
 const seedHosts = [
   {
@@ -40,14 +42,27 @@ const seedHosts = [
 const run = async (): Promise<void> => {
   await connectMongo();
   await HostModel.deleteMany({});
-  await HostModel.insertMany(seedHosts);
+  const insertedHosts = await HostModel.insertMany(seedHosts);
+  const uniqueTenantIds = Array.from(new Set(seedHosts.map((host) => host.tenantId)));
+  for (const host of insertedHosts) {
+    await hostsService.indexHostGeo(
+      host.tenantId,
+      String(host._id),
+      host.location.coordinates[0],
+      host.location.coordinates[1]
+    );
+  }
+
   logger.info({ totalHosts: seedHosts.length, tenants: ["SQ_MH_INDORE", "SQ_KA_BANGALORE"] }, "Seed completed");
+  logger.info({ tenantGeoIndexes: uniqueTenantIds }, "Redis geo index populated");
+  await redis.quit();
   await disconnectMongo();
   process.exit(0);
 };
 
 run().catch(async (error) => {
   logger.error({ error }, "Seed failed");
+  await redis.quit();
   await disconnectMongo();
   process.exit(1);
 });

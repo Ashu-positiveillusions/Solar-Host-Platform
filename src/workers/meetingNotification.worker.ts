@@ -2,13 +2,21 @@ import http from "http";
 import { Worker } from "bullmq";
 import { config } from "../config/env";
 import { logger } from "../logger";
-import { queueFailedCounter, queueProcessedCounter, queueRetryCounter, register } from "../metrics";
+import {
+  queueAttemptFailuresCounter,
+  queueFailedCounter,
+  queueProcessedCounter,
+  queueRetryCounter,
+  queueTerminalFailuresCounter,
+  register
+} from "../metrics";
 import { deadLetterQueue, MeetingNotificationJob } from "../queues/meetingNotificationQueue";
 import { redis } from "../redis/client";
 
 const worker = new Worker<MeetingNotificationJob>(
   config.queues.notification,
   async (job) => {
+    // Intentional failure injection to validate retry/DLQ resilience paths.
     const shouldFail = Math.random() < 0.2;
     if (shouldFail) {
       throw new Error("Simulated notification delivery failure");
@@ -46,7 +54,8 @@ worker.on("completed", (job) => {
 });
 
 worker.on("failed", async (job, err) => {
-  queueFailedCounter.inc({ queue: config.queues.notification });
+  // Attempt failure metric includes retries to expose transient downstream instability.
+  queueAttemptFailuresCounter.inc({ queue: config.queues.notification });
   const attemptsMade = job?.attemptsMade ?? 0;
   const attempts = job?.opts.attempts ?? 1;
   if (job && attemptsMade < attempts) {
@@ -59,6 +68,9 @@ worker.on("failed", async (job, err) => {
   );
 
   if (job && attemptsMade >= attempts) {
+    // Terminal failure means all retries are exhausted and job is sent to DLQ.
+    queueFailedCounter.inc({ queue: config.queues.notification });
+    queueTerminalFailuresCounter.inc({ queue: config.queues.notification });
     await deadLetterQueue.add("meeting-notification-dlq", job.data);
     logger.error({ jobId: job.id }, "Moved job to dead letter queue");
   }

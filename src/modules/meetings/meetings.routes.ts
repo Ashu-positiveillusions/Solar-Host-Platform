@@ -38,6 +38,24 @@ const meetingsRouter = Router();
  *     responses:
  *       202:
  *         description: Accepted
+ *       400:
+ *         description: Invalid payload
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
+ *       401:
+ *         description: Missing or invalid JWT
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/UnauthorizedResponse'
+ *       500:
+ *         description: Internal server error
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
  */
 meetingsRouter.post("/schedule", authMiddleware, validate({ body: scheduleMeetingSchema }), meetingsController.schedule);
 

@@ -1,23 +1,16 @@
 # Solar Host Platform
 
-Production-grade backend assignment for a solar consultation discovery platform. This implementation focuses on resilient architecture, geospatial discovery, realtime location streaming, async workflows, and production observability while staying realistic for a 2-3 day delivery scope.
+Production-grade backend assignment for a solar consultation discovery platform with geospatial discovery, asynchronous processing, and operational observability.
 
 ## 1) Project Overview
 
-Solar Host Platform enables consultants to discover and engage rooftop solar hosts at scale.
+Solar Host Platform enables consultants to discover rooftop hosts and schedule meetings safely across tenants.
 
-- Consultants authenticate and receive JWT access tokens.
-- Consultant devices stream live GPS updates via Socket.io.
-- Nearby hosts are queried via MongoDB geospatial search and cached in Redis.
-- Meeting scheduling is accepted synchronously but notification delivery is handled asynchronously via BullMQ workers.
-- Platform behavior is observable through Prometheus metrics and Grafana dashboards.
-
-Architecture goals:
-- clear modular boundaries
-- tenant-safe data access
-- predictable request handling and validation
-- operational visibility (metrics/logs/health)
-- deployable local infra with Docker Compose
+- Consultants authenticate using JWT.
+- Nearby search uses MongoDB geospatial query + Redis geohash/geo indexing + response caching.
+- Consultant GPS updates stream via Socket.io and persist in Redis with TTL.
+- Meeting notifications are queued asynchronously with retries and DLQ fallback.
+- Observability includes metrics, dashboards, and structured logs.
 
 ## 2) Architecture Overview
 
@@ -37,9 +30,10 @@ Architecture goals:
         |                                                 |
 +---------------------+                          +---------------------+
 |      MongoDB        |                          |        Redis        |
-|  Hosts + Meetings   |                          | cache + gps + queue |
-|  2dsphere indexing  |                          +----------+----------+
-+---------------------+                                     |
+|  Hosts + Meetings   |                          | geo index + cache + |
+|  2dsphere indexing  |                          | gps + queue + rlimit|
++---------------------+                          +----------+----------+
+                                                            |
                                                             v
                                                 +----------------------+
                                                 |  BullMQ Notification |
@@ -49,7 +43,7 @@ Architecture goals:
                                                 +----------------------+
 
                       +-------------------+   scrape   +------------------+
-                      |   Prometheus      +<-----------+ /metrics endpoint |
+                      |   Prometheus      +<-----------+ API/Worker metrics|
                       +---------+---------+            +------------------+
                                 |
                                 v
@@ -61,220 +55,276 @@ Architecture goals:
 
 ## 3) Tech Stack Decisions
 
-- `Node.js + TypeScript + Express`: fast backend iteration with strict typing and minimal framework overhead.
-- `MongoDB`: natural fit for GeoJSON documents and `$near` geospatial querying with `2dsphere`.
-- `Redis`: low-latency cache + location state store + BullMQ backend.
-- `BullMQ`: robust retry/backoff semantics and worker model for resilient async processing.
-- `Socket.io`: reliable bi-directional realtime channel for frequent GPS updates.
-- `Prometheus + prom-client`: direct instrumentation for latency/error/cache/queue/socket metrics.
-- `Grafana`: practical operational dashboard layer over Prometheus time-series.
-- `Pino`: structured JSON logging suitable for production ingestion pipelines.
+- `Node.js + TypeScript + Express`: fast delivery with strict typing and simple deployment.
+- `MongoDB`: authoritative host storage with `2dsphere` geospatial index.
+- `Redis`: geo index, cache, rate-limit store, GPS state, and queue broker.
+- `BullMQ`: resilient retries/backoff for notification workflows.
+- `Socket.io`: realtime consultant location tracking.
+- `Prometheus + Grafana`: measurable reliability and latency visibility.
+- `Pino`: structured logs ready for Loki-style ingestion.
 
 ## 4) Geosearch Implementation
 
-- Hosts are stored with GeoJSON `Point` location:
-  - `location.type = "Point"`
-  - `location.coordinates = [lng, lat]`
+- Hosts store GeoJSON `Point` coordinates `[lng, lat]`.
 - Mongo index: `hostSchema.index({ location: "2dsphere" })`.
-- Nearby endpoint:
-  - `GET /api/hosts/nearby?lat=..&lng=..&radius=..`
-  - query uses `$near` + `$maxDistance`.
-- Redis caching strategy:
-  - key: `nearby:{tenantId}:{lat}:{lng}:{radius}`
-  - TTL: `300s`
-  - metrics: `cache_hits_total`, `cache_misses_total`
+- Endpoints:
+  - `GET /api/hosts/nearby`
+  - `GET /api/nearby-hosts` (assignment-compatible alias)
+- Query algorithm:
+  1. Check response cache `nearby:{tenantId}:{geohash}:{radius}` (TTL 300s).
+  2. Run Redis geo query from tenant geo index `geo:hosts:{tenantId}`.
+  3. Hydrate IDs from Mongo for correctness.
+  4. Fallback to Mongo `$near` when Redis geo candidates are absent.
 
 ## 5) Multi-Tenancy Strategy
 
-Logical isolation is enforced via `tenantId`:
-
-- All `/api/*` routes require `x-tenant-id` header.
-- Tenant ID is attached to request context in middleware.
-- Write/read paths include tenant scoping (for example host and meeting queries include `tenantId`).
-- Strategy avoids DB-per-tenant complexity and remains scalable for this assignment scope.
+- Every `/api/*` request requires `x-tenant-id`.
+- Tenant is injected into request context by middleware.
+- Repository queries and queue payloads include tenant isolation.
+- No DB-per-tenant complexity; logical isolation only.
 
 ## 6) Queue + Eventual Consistency
 
-Meeting notification flow is asynchronous:
+1. `POST /api/meetings/schedule` writes meeting immediately.
+2. Notification job is queued to `meeting-notification-queue`.
+3. Worker processes asynchronously with 20% simulated failures.
+4. Retries use exponential backoff (5 attempts).
+5. Exhausted jobs are copied to DLQ (`meeting-notification-dlq`).
 
-1. `POST /api/meetings/schedule` persists meeting record immediately.
-2. API enqueues a BullMQ job and returns `202 Accepted`.
-3. Worker simulates notification + webhook delivery.
-4. Worker intentionally fails 20% of jobs to simulate external instability.
-5. Retries are automatic (`attempts=5`, `exponential` backoff).
-6. Jobs that exhaust retries are copied to DLQ (`meeting-notification-dlq`).
+Result: user-facing API remains fast; temporary failures recover; terminal failures are retained for replay.
 
-Why this ensures eventual consistency:
-- temporary failures are retried automatically with increasing delay, reducing pressure on unstable dependencies
-- processing is decoupled from user-facing API latency
-- terminal failures are preserved in DLQ for replay/manual intervention rather than silent data loss
+BullMQ is intentionally chosen as an SQS-like local queue, with retries/backoff/DLQ semantics equivalent to production SQS consumer patterns.
 
-## 7) Observability
+## 7) Security and Quality
 
-### Metrics (`GET /metrics`)
+- JWT auth middleware on protected routes.
+- Joi validation + input sanitization.
+- Redis-backed distributed rate limiting on nearby-host endpoints.
+- Structured request context logging (`requestId`, `tenantId`).
+- Global error handling and graceful shutdown.
 
-- request throughput: `http_requests_total`
-- request latency: `http_request_duration_ms`
-- error volume: `http_errors_total`
-- cache effectiveness: `cache_hits_total`, `cache_misses_total`
-- queue reliability: `queue_jobs_processed_total`, `queue_jobs_failed_total`, `queue_jobs_retried_total`
-- realtime load: `socket_active_connections`
+## 8) Observability
+
+### API Metrics (`GET /metrics`, port 4000)
+
+- `http_requests_total`
+- `http_request_duration_ms`
+- `http_errors_total`
+- `cache_hits_total`, `cache_misses_total`
+- `socket_active_connections`, `socket_connections_total`, `socket_disconnects_total`
+
+### Worker Metrics (`GET /metrics`, port 4001)
+
+- `queue_jobs_processed_total`
+- `queue_jobs_failed_total`
+- `queue_jobs_retried_total`
 
 ### Logging
 
-Pino structured logs include:
-- `requestId`
-- `tenantId`
-- method/endpoint
-- status and latency context
-- worker failure/retry events
+- Pino JSON logs for API and worker.
+- Includes method, endpoint, status, requestId, tenantId, and retry/failure events.
 
-### Health
+## 9) AWS Mapping
 
-- `GET /health` checks Mongo state and Redis ping.
+| Local Component       | AWS Equivalent                |
+| --------------------- | ----------------------------- |
+| Express API           | ECS / EC2                     |
+| Redis                 | ElastiCache                   |
+| MongoDB               | Atlas                         |
+| BullMQ queue          | SQS                           |
+| Worker                | ECS Service / Lambda consumer |
+| Socket.io             | API Gateway WebSocket         |
+| Notification fanout   | SNS                           |
+| Screenshots/artifacts | S3                            |
+| Prometheus            | AMP / CloudWatch              |
+| Grafana               | Amazon Managed Grafana        |
 
-## 8) AWS Mapping
+### Exact AWS target architecture + failure paths
 
-| Local Component | AWS Equivalent |
-|-----------------|----------------|
-| Express API | ECS / EC2 |
-| Redis | ElastiCache |
-| MongoDB | Atlas |
-| BullMQ | SQS (with worker consumers on ECS/Lambda) |
-| Socket.io | API Gateway WebSocket + state service |
-| Prometheus | CloudWatch + AMP (Managed Prometheus) |
-| Grafana | Amazon Managed Grafana |
+- **Ingress and API layer**
+  - API Gateway + ALB routes to ECS API tasks across multi-AZ.
+  - Failure path: if one API task fails, ALB health checks remove it and route to healthy tasks.
+- **Storage and cache**
+  - MongoDB Atlas as source of truth; ElastiCache Redis for geo/index/cache/realtime state.
+  - Failure path: on Redis geo/cache miss, API falls back to Mongo geospatial query.
+- **Async processing**
+  - SQS standard queue for meeting notifications consumed by ECS workers or Lambda.
+  - Failure path: transient failures retry with exponential backoff; exhausted messages are sent to DLQ; replay tool drains DLQ after downstream recovery.
+- **Notification fanout**
+  - SNS used to fanout to webhook, email, and WhatsApp channels.
+  - Failure path: channel-level failures are isolated; failed channel deliveries emit events for retry workflows.
+- **Observability**
+  - CloudWatch/AMP collects metrics; Managed Grafana dashboards and alerting.
+  - Failure path: alert policies trigger on latency, queue backlog, and DLQ growth.
 
-## 9) Scaling Strategy
+## 10) CI/CD Pipeline Flow (Reference)
 
-- API horizontal scaling behind load balancer.
-- Redis centralization allows shared cache + queue + transient GPS state across API replicas.
-- Worker horizontal scaling is independent from API scaling.
-- Queue naturally buffers spikes and smooths downstream notification load.
-- Geosearch cache keying by tenant and coordinates avoids cross-tenant leakage and minimizes repeated DB load.
-
-## 10) Future Improvements
-
-- Kafka for richer event-driven integration patterns.
-- Kubernetes for autoscaling and richer deployment controls.
-- distributed tracing (OpenTelemetry) across API + worker.
-- sagas/distributed transaction orchestration for external dependencies.
-- CQRS for read/write optimization at higher scale.
-- event sourcing for audit-heavy domain requirements.
+```text
+Developer Push
+    |
+GitHub Actions CI
+    |- npm ci + typecheck + tests
+    |- docker build + image scan
+    |- push image to registry
+    |
+Deploy
+    |- API rollout
+    |- Worker rollout
+    |- config/secrets injection
+    |
+Runtime
+    |- API Gateway -> API
+    |- SQS -> Worker -> SNS/Webhook targets
+    |- Metrics/logs to dashboards and alerts
+```
 
 ## 11) Running Locally
 
-### Prerequisites
-
-- Docker + Docker Compose
-
 ### Setup
 
-1. Ensure env exists:
-   - `.env` is already included for local run defaults.
-   - optionally copy `.env.example` and customize.
-
-2. Start stack:
-
 ```bash
-docker compose up --build
+docker compose up --build -d
+docker compose exec app node dist/seed.js
 ```
 
-3. Seed sample host data:
+### Core environment variables
+
+- `PORT`: API service port (default `4000`)
+- `WORKER_METRICS_PORT`: worker metrics port (default `4001`)
+- `MONGO_URI`: Mongo connection string
+- `REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`: Redis connectivity
+- `JWT_SECRET`, `JWT_EXPIRES_IN`: authentication configuration
+- `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`: distributed rate limit policy
+
+### High-volume seed for deep dashboard analysis
 
 ```bash
-docker compose exec app node dist/seed.js
+docker compose exec -e SEED_PER_TENANT=2000 app node dist/seed-large.js
 ```
 
 ### Service URLs
 
 - API: [http://localhost:4000](http://localhost:4000)
 - Swagger: [http://localhost:4000/docs](http://localhost:4000/docs)
-- Health: [http://localhost:4000/health](http://localhost:4000/health)
-- Metrics: [http://localhost:4000/metrics](http://localhost:4000/metrics)
+- API Metrics: [http://localhost:4000/metrics](http://localhost:4000/metrics)
+- Worker Metrics: [http://localhost:4001/metrics](http://localhost:4001/metrics)
 - Prometheus: [http://localhost:9090](http://localhost:9090)
-- Grafana: [http://localhost:3000](http://localhost:3000) (default `admin/admin`)
+- Grafana: [http://localhost:3000](http://localhost:3000)
+- Redis Exporter Metrics: [http://localhost:9121/metrics](http://localhost:9121/metrics)
 
-## 12) API Documentation
+## 12) Project Structure
+
+```text
+src/
+ ├── config/              # environment validation and runtime config
+ ├── modules/             # auth, hosts, meetings, gps, monitoring
+ ├── middleware/          # auth, validation, tenant/request context, rate limit
+ ├── db/                  # Mongo connection
+ ├── redis/               # Redis client
+ ├── queues/              # BullMQ queue definitions
+ ├── workers/             # async notification worker
+ ├── metrics/             # Prometheus metric registry
+ ├── routes/              # API route mounting + alias endpoints
+ ├── docs/                # Swagger/OpenAPI setup
+ ├── sockets/             # Socket.io server bootstrap
+ ├── logger/              # Pino logger
+ ├── seed.ts              # base seed script
+ └── seed-large.ts        # high-volume seed script
+```
+
+## 13) API Documentation
 
 ### Auth
 
 - `POST /api/auth/login`
-  - auth: not required
-  - required header: `x-tenant-id`
-  - body:
-    ```json
-    {
-      "email": "consultant@solar.com",
-      "password": "Password@123"
-    }
-    ```
-  - response: JWT token
 
 ### Hosts
 
 - `GET /api/hosts/nearby`
-  - auth: Bearer token required
-  - required header: `x-tenant-id`
-  - query params: `lat`, `lng`, `radius`
-  - sample:
-    ```bash
-    curl -H "Authorization: Bearer <token>" \
-         -H "x-tenant-id: SQ_KA_BANGALORE" \
-         "http://localhost:4000/api/hosts/nearby?lat=12.9716&lng=77.5946&radius=5000"
-    ```
+- `GET /api/nearby-hosts` (alias)
 
 ### Meetings
 
 - `POST /api/meetings/schedule`
-  - auth: Bearer token required
-  - required header: `x-tenant-id`
-  - body:
-    ```json
-    {
-      "consultantId": "consultant-1",
-      "hostId": "HOST_ID_FROM_NEARBY",
-      "scheduledAt": "2026-12-31T10:00:00.000Z"
-    }
-    ```
-  - behavior: returns immediately after queueing async notification
 
 ### Monitoring
 
-- `GET /health` (public)
-- `GET /metrics` (public, Prometheus scrape target)
+- `GET /health`
+- `GET /metrics` (API + Worker ports)
 
 ### Realtime GPS
 
-- Socket.io event: `consultant:location:update`
-- payload:
-  ```json
-  {
-    "consultantId": "consultant-1",
-    "lat": 12.9716,
-    "lng": 77.5946,
-    "timestamp": "2026-05-07T17:00:00.000Z"
-  }
-  ```
-- Redis storage key: `consultant:{consultantId}:location` with 300s TTL
+- Socket event: `consultant:location:update`
+- Redis key: `consultant:{consultantId}:location` TTL 300s
 
-## 13) Monitoring Screenshots Placeholders
+## 14) Load testing for Grafana insights
+
+1. Seed at scale (`seed-large`).
+2. Run smoke loop: `for i in {1..10}; do ./scripts/smoke.sh; done`
+3. Run websocket client load for sustained socket traffic.
+4. In Grafana: set range `Last 30m`, refresh `5s`.
+5. Inspect latency, throughput, cache ratio, queue failures/retries, and socket trends.
+
+### One-command full load test
+
+```bash
+./scripts/load-test.sh
+```
+
+or
+
+```bash
+npm run load:test
+```
+
+Tunable env vars:
+
+- `RUN_SECONDS` (default `180`)
+- `API_CONCURRENCY` (default `8`)
+- `SOCKET_CLIENTS` (default `20`)
+
+Example:
+
+```bash
+RUN_SECONDS=300 API_CONCURRENCY=12 SOCKET_CLIENTS=40 ./scripts/load-test.sh
+```
+
+### Redis dashboard
+
+Grafana now includes a dedicated dashboard:
+
+- `Solar Host Redis`
+
+It visualizes:
+
+- Redis availability (`redis_up`)
+- DB0 key count
+- memory usage
+- commands/sec
+- keyspace hits/misses
+- evictions/expired keys
+- network throughput
+
+## Monitoring Screenshots
 
 ### Grafana Dashboard Screenshot
 
-_Add screenshot here after running load tests._
+<img src="./docs/screenshots/1.png" alt="Grafana Overview" width="100%" />
+
+### Redis Dashboard Screenshot
+
+<img src="./docs/screenshots/2.png" alt="Grafana Redis" width="100%" />
 
 ### Prometheus Metrics Screenshot
 
-_Add screenshot here after scraping live API traffic._
+<img src="./docs/screenshots/3.png" alt="Prometheus Targets" width="100%" />
 
----
+## 15) Security and observability enhancements roadmap
 
-## Security/Production Notes
-
-- Helmet, CORS, input sanitization enabled.
-- Joi validation added to all public API payloads/queries.
-- JWT auth middleware on protected endpoints.
-- Request IDs and tenant IDs captured in logs and error responses.
-- Graceful shutdown implemented for API and worker.
- y
+- **OWASP hardening (next step)**
+  - strict CSP tuning per deployment origin/domain policy
+  - audit logging for security-sensitive actions (login attempts, auth failures, admin operations)
+  - secret rotation policy using cloud secret managers and short-lived credentials
+- **Tracing (future enhancement)**
+  - add OpenTelemetry tracing across API and worker flows for end-to-end request/job correlation
+  - propagate requestId/traceId from API to queue job payload and worker logs

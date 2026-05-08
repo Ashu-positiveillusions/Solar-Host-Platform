@@ -18,6 +18,12 @@ const monitoringRouter = Router();
  *           text/plain:
  *             schema:
  *               type: string
+ *       500:
+ *         description: Internal server error
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ErrorResponse'
  */
 monitoringRouter.get("/metrics", async (_req, res, next) => {
   try {

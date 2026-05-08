@@ -45,6 +45,18 @@ export const queueFailedCounter = new client.Counter({
   labelNames: ["queue"]
 });
 
+export const queueAttemptFailuresCounter = new client.Counter({
+  name: "queue_job_attempt_failures_total",
+  help: "Total queue job attempt failures (includes retries)",
+  labelNames: ["queue"]
+});
+
+export const queueTerminalFailuresCounter = new client.Counter({
+  name: "queue_job_terminal_failures_total",
+  help: "Total queue jobs that exhausted retries and were sent to DLQ",
+  labelNames: ["queue"]
+});
+
 export const queueRetryCounter = new client.Counter({
   name: "queue_jobs_retried_total",
   help: "Total queue retries",
